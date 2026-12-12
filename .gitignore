@@ -1,0 +1,7 @@
+en.subject.pdf
+.env
+secrets
+#taken from manual installation for replication
+srcs/requirements/jellyfin/config
+#stock footage for testing
+srcs/requirements/jellyfin/media

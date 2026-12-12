@@ -1,0 +1,262 @@
+services:
+  mariadb:
+    build: requirements/mariadb
+    environment:
+      BONUS: ${BONUS} #defined by makefile, not .env
+      MARIADB_LC_USER: ${MARIADB_LC_USER}
+      #MARIADB_LC_PASS: ${MARIADB_LC_PASS}
+      MARIADB_WP_USER: ${MARIADB_WP_USER}
+      #MARIADB_WP_PASS: ${MARIADB_WP_PASS}
+      MARIADB_AM_USER: ${MARIADB_AM_USER}
+      #MARIADB_AM_PASS: ${MARIADB_AM_PASS}
+    secrets:
+      - mariadb_local_password
+      - mariadb_wordpress_password
+      - mariadb_adminer_password
+    container_name: mariadb
+      #env_file:
+      #- .env
+    volumes:
+      - db-data:/var/lib/mysql
+    networks:
+      - inception
+    restart: on-failure
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /var/lib/mysql/.started && mariadb --execute 'SHOW DATABASES;'"]
+      timeout: 10s
+      interval: 2s
+      retries: 5
+
+  wordpress:
+    build: requirements/wordpress
+    container_name: wordpress
+    environment:
+      BONUS: ${BONUS} #defined by makefile, not .env
+      DOMAIN_NAME: ${DOMAIN_NAME}
+      MARIADB_WP_USER: ${MARIADB_WP_USER}
+      #MARIADB_WP_PASS: ${MARIADB_WP_PASS}
+      WP_ROOT_USER: ${WP_ROOT_USER}
+      #WP_ROOT_PASS: ${WP_ROOT_PASS}
+      WP_AUTHOR_USER: ${WP_AUTHOR_USER}
+      #WP_AUTHOR_PASS: ${WP_AUTHOR_PASS}
+      WP_SUBSCRIBER_USER: ${WP_SUBSCRIBER_USER}
+      #WP_SUBSCRIBER_PASS: ${WP_SUBSCRIBER_PASS}
+      #REDIS_WP_PASS: ${REDIS_WP_PASS}
+    secrets:
+      - mariadb_wordpress_password
+      - wordpress_admin_password
+      - wordpress_author_password
+      - wordpress_subscriber_password
+      - redis_password
+    volumes:
+      - wp-data:/var/www/html
+      - wp-uploads:/var/www/html/wp-content/uploads
+    networks:
+      - inception
+    restart: on-failure
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      #redis: #technically correct, but build without bonus will fail if redis is not included in profile
+        #condition: service_healthy
+    healthcheck:
+      test: "wp core is-installed && nc -z 0.0.0.0 9000"
+      timeout: 30s
+      interval: 5s
+      retries: 6
+
+  nginx:
+    build: requirements/nginx
+    container_name: nginx
+    environment:
+      BONUS: ${BONUS} #defined by makefile, not .env
+      DOMAIN_NAME: ${DOMAIN_NAME}
+    ports:
+      #- 443 #todo change back
+      - 8000:443
+    restart: on-failure
+    volumes:
+      - wp-data:/var/www/html:ro
+    networks:
+      - inception
+    depends_on:
+      wordpress:
+        condition: service_healthy
+    healthcheck:
+      test: "curl -k -f https://localhost"
+      timeout: 10s
+      interval: 2s
+      retries: 5
+
+  redis:
+    build: requirements/redis
+    profiles:
+      - bonus
+    #environment:
+      #REDIS_WP_PASS: ${REDIS_WP_PASS}
+    secrets:
+      - redis_password
+    container_name: redis
+    restart: on-failure
+    networks:
+      - inception
+    healthcheck:
+      test: "redis-cli ping" #root doesnt ask for redis password
+      timeout: 10s
+      interval: 2s
+      retries: 5
+  
+  adminer:
+    build: requirements/adminer
+    profiles:
+      - bonus
+    container_name: adminer
+    restart: on-failure
+    networks:
+      - inception
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    healthcheck:
+      test: "nc -z 0.0.0.0 8080"
+      timeout: 10s
+      interval: 2s
+      retries: 5
+  
+  static:
+    build: requirements/static
+    profiles:
+      - bonus
+    container_name: static
+    restart: on-failure
+    networks:
+      - inception
+    healthcheck:
+      test: "nc -z 0.0.0.0 8080"
+      timeout: 10s
+      interval: 2s
+      retries: 5
+
+  ftp:
+    build: requirements/ftp
+    container_name: ftp
+    environment:
+      FTP_USER: ${FTP_USER}
+    profiles:
+      - bonus
+    ports:
+      - 8001:21
+      #- 21 #todo change back
+      - "30000-30009:30000-30009" #data ports used for uploading and downloading in passive mode
+    secrets:
+      - ftp_password
+    restart: on-failure
+    volumes:
+      - wp-data:/wordpress #share with wordpress
+      - wp-uploads:/wordpress/wp-content/uploads #mirror original file structure
+    networks:
+      - inception
+    depends_on:
+      wordpress:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pidof vsftpd >/dev/null && ss -ltn | grep -q ':21 '"]
+      timeout: 10s
+      interval: 2s
+      retries: 5
+    
+  jellyfin:
+    build: requirements/jellyfin
+    container_name: jellyfin
+    profiles:
+      - bonus
+    environment:
+      JELLYFIN_ROOT_USER: ${JELLYFIN_ROOT_USER}
+      #JELLYFIN_ROOT_PASS_OLD: ${JELLYFIN_ROOT_PASS_OLD}
+      #JELLYFIN_ROOT_PASS: ${JELLYFIN_ROOT_PASS}
+    secrets:
+      - jellyfin_password
+      - jellyfin_old_password
+    restart: on-failure
+    volumes:
+      - wp-uploads:/wp-uploads:ro #read-only files from wordpress
+      - jf-config:/root/.config/jellyfin/
+      - jf-data:/root/.local/share/jellyfin/data/
+    networks:
+      - inception
+    depends_on:
+      wordpress:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /root/.config/jellyfin/.started && nc -z 0.0.0.0 8096"]
+      timeout: 30s
+      interval: 2s
+      retries: 15
+
+
+volumes:
+  db-data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${DATA_PATH}/db-data
+      o: bind
+  
+  wp-data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${DATA_PATH}/wp-data
+      o: bind
+  
+  wp-uploads:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${DATA_PATH}/wp-uploads
+      o: bind
+
+  jf-config:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${DATA_PATH}/jf-config
+      o: bind
+  
+  jf-data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ${DATA_PATH}/jf-data
+      o: bind
+
+secrets:
+  mariadb_local_password:
+    file: ../secrets/mariadb_local_password.txt
+  mariadb_wordpress_password:
+    file: ../secrets/mariadb_wordpress_password.txt
+  mariadb_adminer_password:
+    file: ../secrets/mariadb_adminer_password.txt
+
+  wordpress_admin_password:
+    file: ../secrets/wordpress_admin_password.txt
+  wordpress_author_password:
+    file: ../secrets/wordpress_author_password.txt
+  wordpress_subscriber_password:
+    file: ../secrets/wordpress_subscriber_password.txt
+
+  redis_password:
+    file: ../secrets/redis_password.txt
+
+  ftp_password:
+    file: ../secrets/ftp_password.txt
+
+  jellyfin_password:
+    file: ../secrets/jellyfin_password.txt
+  jellyfin_old_password:
+    file: ../secrets/jellyfin_old_password.txt #fixed
+
+networks:
+  inception:
+    name: inception
+    driver: bridge
